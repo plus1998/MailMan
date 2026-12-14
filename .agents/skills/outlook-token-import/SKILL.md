@@ -106,7 +106,7 @@ MAILMAN_PW='<密码>' python3 .agents/skills/outlook-token-import/scripts/flow.p
 
 如果用户直接给 `email----password----client_id----refresh_token` 行，先按下面判断，别直接往 `/api/mailboxes/import` 一丢就完事：
 
-1. 失败报 `AADSTS70000` 且文案含 “scopes … unauthorized or expired” → **不是 token 无效，是刷新时传的 scope 不在已授予集合里**。本项目已改为刷新默认不传 scope。
+1. 若 `AADSTS70000` 含 “scopes … unauthorized or expired”，请核对当前客户端的 Graph 委托授权。导入和刷新默认请求 `https://graph.microsoft.com/Mail.Read offline_access`，缺少权限时需重新授权。
 2. 第 5 段形如 `rt.1.AAB…` 的不是 refresh token（拿去刷新报 `AADSTS9002313`），忽略是对的。
 3. 导入后**必须逐个拉邮件验证**（`/api/messages?email=&top=2`），“导入 ok” 不等于 “能取件”。
 
