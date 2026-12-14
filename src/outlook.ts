@@ -5,8 +5,6 @@
 
 const TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const API_BASE = "https://graph.microsoft.com/v1.0";
-// 省略 scope 时，微软可能签发仅适用于 outlook.office.com 的令牌。
-const GRAPH_MAIL_SCOPE = "https://graph.microsoft.com/Mail.Read offline_access";
 
 export const DEFAULT_REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/token";
 
@@ -96,8 +94,10 @@ export async function refreshAccessToken(input: {
     refresh_token: input.refreshToken,
     client_id: input.clientId,
     redirect_uri: input.redirectUri ?? DEFAULT_REDIRECT_URI,
-    scope: input.scope ?? GRAPH_MAIL_SCOPE,
   });
+  // Reuse the delegated permissions granted with this refresh token. They vary
+  // by client and account; forcing Graph /.default can fail for public clients.
+  if (input.scope) form.set("scope", input.scope);
 
   let res: Response;
   try {

@@ -67,7 +67,7 @@ email----password----clientid----refreshtoken
 导入流程（`POST /api/mailboxes/import`，默认并发 4）：
 
 1. 解析并校验字段（email 格式、clientid / refreshtoken 非空），字段不足直接报错；
-2. 用 `refresh_token` 调 `https://login.microsoftonline.com/common/oauth2/v2.0/token`。导入、手动刷新和自动刷新都请求 `https://graph.microsoft.com/Mail.Read offline_access`，避免拿到仅适用于 Outlook API 的令牌；
+2. 用 `refresh_token` 调 `https://login.microsoftonline.com/common/oauth2/v2.0/token`，默认不传 `scope`，让微软沿用该 refresh token 已获授的权限；
 3. **换取失败 → 该行报错并跳过，不入库**（已存在的邮箱会被标记为异常并记录错误原因）；
 4. **换取成功 → 保存 access token（含过期时间）+ 微软轮换后的新 refresh token**；
 5. 结果逐行返回：`created` / `updated` / `error`（带微软 `error` 码与 `error_description`）。

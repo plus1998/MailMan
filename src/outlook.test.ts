@@ -44,7 +44,7 @@ describe("refreshAccessToken", () => {
     expect(t.expiresAt).toBeGreaterThanOrEqual(before + 3599 * 1000);
   });
 
-  test("导入和刷新默认请求 Microsoft Graph 邮件只读权限及离线访问", async () => {
+  test("默认刷新不指定 scope，沿用原授权", async () => {
     mockFetch((url, init) => {
       calls.push({ url: String(url), init: init ?? {} });
       return jsonResponse(TOKEN_OK);
@@ -57,7 +57,7 @@ describe("refreshAccessToken", () => {
     expect(form.get("client_id")).toBe("9e5f94bc-e8a4-4e73-b8be-63364c29d753");
     expect(form.get("refresh_token")).toBe("FAKE-RT-1");
     expect(form.get("redirect_uri")).toBe("https://login.microsoftonline.com/common/oauth2/token");
-    expect(form.get("scope")).toBe("https://graph.microsoft.com/Mail.Read offline_access");
+    expect(form.has("scope")).toBe(false);
   });
 
   test("显式传 scope 时提交该授权范围", async () => {
