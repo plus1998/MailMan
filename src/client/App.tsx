@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
 import { Admin } from "./Admin";
 import { Inbox } from "./Inbox";
-import { api, type PublicMailbox } from "./api";
+import { api, type MailApiType, type PublicMailbox } from "./api";
+
+function apiTypeLabel(apiType: MailApiType | null): string {
+  if (apiType === "graph") return "Graph";
+  if (apiType === "outlook_v2") return "Outlook v2";
+  return "待识别";
+}
+
+function apiTypeClass(apiType: MailApiType | null): string {
+  if (apiType === "graph") return "api-graph";
+  if (apiType === "outlook_v2") return "api-outlook";
+  return "api-pending";
+}
 
 const NAV_EVENT = "mailman:navigate";
 
@@ -57,12 +69,13 @@ function Home() {
         <div className="table-wrap">
         <table className="table">
           <thead>
-            <tr><th>邮箱</th><th>备注</th><th>状态</th><th>导入时间</th><th>操作</th></tr>
+            <tr><th>邮箱</th><th>接口类型</th><th>备注</th><th>状态</th><th>导入时间</th><th>操作</th></tr>
           </thead>
           <tbody>
             {boxes.map((b) => (
               <tr key={b.email}>
                 <td>{b.email}</td>
+                <td><span className={`tag ${apiTypeClass(b.apiType)}`}>{apiTypeLabel(b.apiType)}</span></td>
                 <td className="muted">{b.note || "—"}</td>
                 <td><span className={`tag ${b.status}`}>{b.status === "active" ? "正常" : "异常"}</span></td>
                 <td className="muted nowrap">{new Date(b.createdAt).toLocaleString()}</td>
@@ -103,7 +116,7 @@ export function App() {
         {path === "/admin" ? <Admin /> : path === "/inbox" ? <Inbox search={search} /> : <Home />}
       </main>
 
-      <footer className="foot">bun + react · Microsoft Graph · 无鉴权（仅限本地/内网使用）</footer>
+      <footer className="foot">bun + react · Microsoft Graph / Outlook REST v2.0 · 无鉴权（仅限本地/内网使用）</footer>
     </div>
   );
 }

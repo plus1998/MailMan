@@ -101,6 +101,7 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .meta, .mailbox-table td.meta { color: var(--muted); font-size: 12px; }
 .mailbox-table td.meta.mono { font-size: 12px; }
 .client-app { min-width: 0; }
+.client-app-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mailbox-table .client-id { display: block; margin-top: 2px; overflow-wrap: anywhere; white-space: normal; }
 .table tbody tr:hover { background: #fafbfc; }
 .table tbody tr.selected { background: #eef4ff; }
@@ -114,6 +115,9 @@ main { display: flex; flex-direction: column; gap: 16px; }
 .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
 .tag.active { background: #ecfdf5; color: var(--ok); border-color: #bbf7d0; }
 .tag.error { background: #fef2f2; color: var(--bad); border-color: #fecaca; }
+.tag.api-graph { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.tag.api-outlook { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.tag.api-pending { background: #f3f4f6; color: var(--muted); border-color: var(--border); }
 
 .banner { margin-top: 12px; padding: 9px 12px; border-radius: 8px; background: #f2f6ff; border: 1px solid #dbe6fb; }
 .banner.error { background: #fef2f2; border-color: #fecaca; color: var(--bad); }

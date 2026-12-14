@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { OutlookError, getMessage, hintFor, listMessages, refreshAccessToken } from "./outlook";
+import { OutlookError, getMessage, hintFor, listMessages, refreshAccessToken, resolveMailApiType } from "./outlook";
 
 const realFetch = globalThis.fetch;
 let calls: { url: string; init: RequestInit }[] = [];
@@ -33,15 +33,49 @@ const TOKEN_OK = {
   refresh_token: "FAKE-REFRESH-TOKEN-ROTATED-000000",
 };
 
+describe("resolveMailApiType", () => {
+  test("识别 Graph 完整 URI 与无前缀短名", () => {
+    expect(resolveMailApiType("https://graph.microsoft.com/Mail.Read offline_access")).toBe("graph");
+    expect(resolveMailApiType("https://graph.microsoft.com/Mail.ReadWrite openid profile")).toBe("graph");
+    expect(resolveMailApiType("Mail.Read Mail.ReadWrite offline_access")).toBe("graph");
+  });
+
+  test("识别 Outlook REST v2.0 scope", () => {
+    expect(resolveMailApiType("https://outlook.office.com/Mail.ReadWrite offline_access")).toBe("outlook_v2");
+    expect(resolveMailApiType("https://outlook.office365.com/mail.read openid profile")).toBe("outlook_v2");
+  });
+
+  test("空 scope、未知资源或同时混用时直接报错，不兜底", () => {
+    expect(() => resolveMailApiType("")).toThrow(OutlookError);
+    expect(() => resolveMailApiType("openid profile offline_access")).toThrow(OutlookError);
+    expect(() => resolveMailApiType("https://vault.azure.net/user_impersonation")).toThrow(OutlookError);
+    expect(() => resolveMailApiType("https://graph.microsoft.com/Mail.Read https://outlook.office.com/Mail.Read")).toThrow(
+      OutlookError,
+    );
+  });
+});
+
 describe("refreshAccessToken", () => {
-  test("成功：解析 access token、过期时间、轮换后的 refresh token", async () => {
+  test("成功：解析 access token、过期时间、接口类型、轮换后的 refresh token", async () => {
     mockFetch(() => jsonResponse(TOKEN_OK));
     const before = Date.now();
     const t = await refreshAccessToken({ clientId: "cid", refreshToken: "rt" });
     expect(t.accessToken).toBe(TOKEN_OK.access_token);
     expect(t.refreshToken).toBe(TOKEN_OK.refresh_token);
+    expect(t.apiType).toBe("graph");
     expect(t.expiresIn).toBe(3599);
     expect(t.expiresAt).toBeGreaterThanOrEqual(before + 3599 * 1000);
+  });
+
+  test("成功：返回 outlook.office.com scope 时识别为 outlook_v2", async () => {
+    mockFetch(() =>
+      jsonResponse({
+        ...TOKEN_OK,
+        scope: "https://outlook.office.com/Mail.ReadWrite offline_access",
+      }),
+    );
+    const t = await refreshAccessToken({ clientId: "cid", refreshToken: "rt" });
+    expect(t.apiType).toBe("outlook_v2");
   });
 
   test("默认刷新不指定 scope，沿用原授权", async () => {
@@ -123,10 +157,25 @@ const LIST_OK = {
   "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/Inbox/messages?$skip=10",
 };
 
+const OUTLOOK_V2_LIST_OK = {
+  "@odata.context": "https://outlook.office.com/api/v2.0/$metadata#Me/MailFolders('Inbox')/Messages",
+  value: [
+    {
+      Id: "AQMkADAwATNiZmYAZS1iNzU1AC04MGJjLTAwAi0wMAoA1",
+      ReceivedDateTime: "2026-09-30T15:35:07Z",
+      Subject: "Get real help, not just answers",
+      BodyPreview: "Study, explore, and grow with ChatGPT.",
+      From: { EmailAddress: { Name: "ChatGPT", Address: "noreply@email.openai.com" } },
+      IsRead: true,
+    },
+  ],
+  "@odata.nextLink": "https://outlook.office.com/api/v2.0/me/mailFolders/Inbox/messages?$skip=10",
+};
+
 describe("listMessages", () => {
-  test("归一化字段 + nextLink", async () => {
+  test("Graph：归一化字段 + nextLink", async () => {
     mockFetch(() => jsonResponse(LIST_OK));
-    const r = await listMessages("token", { top: 10, skip: 20 });
+    const r = await listMessages("token", "graph", { top: 10, skip: 20 });
     expect(r.messages.length).toBe(2);
     expect(r.messages[0]).toEqual({
       id: "AQMkADAwATNiZmYAZS1iNzU1AC04MGJjLTAwAi0wMAoA1",
@@ -140,12 +189,12 @@ describe("listMessages", () => {
     expect(r.nextLink).toContain("$skip=10");
   });
 
-  test("URL：folder / $select / $top / $skip / $orderby", async () => {
+  test("Graph：URL（folder Junk -> junkemail / $select / $top / $skip / $orderby）", async () => {
     mockFetch((url) => {
       calls.push({ url: String(url), init: {} });
       return jsonResponse(LIST_OK);
     });
-    await listMessages("token", { folder: "Junk", top: 50, skip: 30 });
+    await listMessages("token", "graph", { folder: "Junk", top: 50, skip: 30 });
     const u = new URL(calls[0]!.url);
     expect(u.origin).toBe("https://graph.microsoft.com");
     expect(u.pathname).toBe("/v1.0/me/mailFolders/junkemail/messages");
@@ -155,11 +204,34 @@ describe("listMessages", () => {
     expect(u.searchParams.get("$select")).toContain("bodyPreview");
   });
 
-  test("401 时抛出上游错误", async () => {
+  test("Outlook v2：URL 与 PascalCase 响应归一化", async () => {
+    mockFetch((url) => {
+      calls.push({ url: String(url), init: {} });
+      return jsonResponse(OUTLOOK_V2_LIST_OK);
+    });
+    const r = await listMessages("token", "outlook_v2", { folder: "Junk", top: 15, skip: 5 });
+    const u = new URL(calls[0]!.url);
+    expect(u.origin).toBe("https://outlook.office.com");
+    expect(u.pathname).toBe("/api/v2.0/me/mailFolders/Junk/messages");
+    expect(u.searchParams.get("$top")).toBe("15");
+    expect(u.searchParams.get("$skip")).toBe("5");
+    expect(u.searchParams.get("$orderby")).toBe("ReceivedDateTime desc");
+    expect(u.searchParams.get("$select")).toContain("BodyPreview");
+    expect(r.messages[0]).toEqual({
+      id: "AQMkADAwATNiZmYAZS1iNzU1AC04MGJjLTAwAi0wMAoA1",
+      subject: "Get real help, not just answers",
+      from: { name: "ChatGPT", address: "noreply@email.openai.com" },
+      receivedAt: "2026-09-30T15:35:07Z",
+      bodyPreview: "Study, explore, and grow with ChatGPT.",
+      isRead: true,
+    });
+  });
+
+  test("401 时抛出上游错误（Graph 与 Outlook v2 OData 错误格式）", async () => {
     mockFetch(() => jsonResponse({ error: { code: "InvalidAuthenticationToken", message: "Invalid security token." } }, 401));
     let err: unknown;
     try {
-      await listMessages("bad", {});
+      await listMessages("bad", "graph", {});
     } catch (e) {
       err = e;
     }
@@ -167,11 +239,22 @@ describe("listMessages", () => {
     expect((err as OutlookError).status).toBe(401);
     expect((err as OutlookError).code).toBe("InvalidAuthenticationToken");
     expect((err as OutlookError).detail).toBe("Invalid security token.");
+
+    mockFetch(() => jsonResponse({ "odata.error": { code: "ErrorInvalidUser", message: { value: "Invalid security token." } } }, 401));
+    err = undefined;
+    try {
+      await listMessages("bad", "outlook_v2", {});
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(OutlookError);
+    expect((err as OutlookError).code).toBe("ErrorInvalidUser");
+    expect((err as OutlookError).detail).toBe("Invalid security token.");
   });
 });
 
 describe("getMessage", () => {
-  test("取回 HTML 正文，id 做 URL 编码", async () => {
+  test("Graph：取回 HTML 正文，id 做 URL 编码", async () => {
     mockFetch((url) => {
       calls.push({ url: String(url), init: {} });
       return jsonResponse({
@@ -182,11 +265,29 @@ describe("getMessage", () => {
         body: { contentType: "html", content: "<html><body>302505</body></html>" },
       });
     });
-    const d = await getMessage("token", "AQMk ADw/x+=");
+    const d = await getMessage("token", "graph", "AQMk ADw/x+=");
     expect(d.bodyContentType).toBe("html");
     expect(d.bodyContent).toContain("302505");
     expect(d.subject).toBe("你的临时 ChatGPT 登录代码");
     expect(calls[0]!.url).toContain("https://graph.microsoft.com/v1.0/me/messages/AQMk%20ADw%2Fx%2B%3D?");
+  });
+
+  test("Outlook v2：取回 HTML 正文，id 做 URL 编码", async () => {
+    mockFetch((url) => {
+      calls.push({ url: String(url), init: {} });
+      return jsonResponse({
+        Id: "AQMk ADw/x+=",
+        Subject: "你的临时 ChatGPT 登录代码",
+        ReceivedDateTime: "2026-09-20T17:17:02Z",
+        From: { EmailAddress: { Name: "ChatGPT", Address: "noreply@tm.openai.com" } },
+        Body: { ContentType: "HTML", Content: "<html><body>302505</body></html>" },
+      });
+    });
+    const d = await getMessage("token", "outlook_v2", "AQMk ADw/x+=");
+    expect(d.bodyContentType).toBe("HTML");
+    expect(d.bodyContent).toContain("302505");
+    expect(d.subject).toBe("你的临时 ChatGPT 登录代码");
+    expect(calls[0]!.url).toContain("https://outlook.office.com/api/v2.0/me/messages/AQMk%20ADw%2Fx%2B%3D?");
   });
 });
 

@@ -1,6 +1,9 @@
+export type MailApiType = "graph" | "outlook_v2";
+
 export type PublicMailbox = {
   email: string;
   provider: string;
+  apiType: MailApiType | null;
   clientId: string;
   hasPassword: boolean;
   hasRefreshToken: boolean;
@@ -39,6 +42,7 @@ export type ImportItem = {
   email: string | null;
   status: "ok" | "error";
   action?: "created" | "updated";
+  apiType?: MailApiType;
   ignoredParams?: number;
   error?: string;
   errorCode?: string;
@@ -82,7 +86,7 @@ export const api = {
     }),
 
   refresh: (email: string) =>
-    request<{ ok: true; email: string; expiresAt: number }>(`/api/mailboxes/refresh?email=${encodeURIComponent(email)}`, {
+    request<{ ok: true; email: string; expiresAt: number; apiType: MailApiType }>(`/api/mailboxes/refresh?email=${encodeURIComponent(email)}`, {
       method: "POST",
     }),
 

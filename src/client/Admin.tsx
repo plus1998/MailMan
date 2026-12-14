@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type ImportResult, type PublicMailbox } from "./api";
+import { api, type ImportResult, type MailApiType, type PublicMailbox } from "./api";
 import { navigate } from "./App";
 
 const PLACEHOLDER_LINES = `support@example.com----P@ssw0rd----9e5f94bc-e8a4-4e73-b8be-63364c29d753----M.C507_BAY.0.U.MsaArtifacts.-xxxx
@@ -22,6 +22,18 @@ const OAUTH_CLIENT_NAMES: Record<string, string> = {
 
 function oauthClientName(clientId: string): string {
   return OAUTH_CLIENT_NAMES[clientId] ?? "未知应用";
+}
+
+function apiTypeLabel(apiType: MailApiType | null | undefined): string {
+  if (apiType === "graph") return "Graph";
+  if (apiType === "outlook_v2") return "Outlook v2";
+  return "待识别";
+}
+
+function apiTypeClass(apiType: MailApiType | null | undefined): string {
+  if (apiType === "graph") return "api-graph";
+  if (apiType === "outlook_v2") return "api-outlook";
+  return "api-pending";
 }
 
 function fmtTime(ms: number | null): string {
@@ -261,7 +273,12 @@ export function Admin() {
                     </td>
                     <td className="wrap">
                       {it.status === "ok"
-                        ? [it.ignoredParams ? `忽略多余参数 ${it.ignoredParams} 个` : null].filter(Boolean).join(" ") || "token 有效"
+                        ? [
+                            it.apiType ? `接口：${apiTypeLabel(it.apiType)}` : null,
+                            it.ignoredParams ? `忽略多余参数 ${it.ignoredParams} 个` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "token 有效"
                         : `${it.errorCode ? `[${it.errorCode}] ` : ""}${it.error ?? ""}`}
                     </td>
                   </tr>
@@ -281,7 +298,7 @@ export function Admin() {
           <table className="table mailbox-table">
             <thead>
               <tr>
-                <th>邮箱</th><th>授权应用</th><th>access token</th><th>状态 / 最后错误</th><th>导入时间</th><th>操作</th>
+                <th>邮箱</th><th>授权应用 / 接口类型</th><th>access token</th><th>状态 / 最后错误</th><th>导入时间</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -300,7 +317,10 @@ export function Admin() {
                   </td>
                   <td data-label="授权应用">
                     <div className="client-app">
-                      <div>{oauthClientName(b.clientId)}</div>
+                      <div className="client-app-head">
+                        <span>{oauthClientName(b.clientId)}</span>
+                        <span className={`tag ${apiTypeClass(b.apiType)}`}>{apiTypeLabel(b.apiType)}</span>
+                      </div>
                       <div className="meta mono client-id" title={b.clientId}>{b.clientId || "缺少 client_id"}</div>
                     </div>
                   </td>

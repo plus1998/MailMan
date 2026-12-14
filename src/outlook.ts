@@ -1,10 +1,23 @@
 /**
- * Microsoft Graph Mail API + Microsoft identity v2.0 token endpoint.
+ * Microsoft Graph v1.0 / Outlook REST v2.0 Mail API + Microsoft identity v2.0 token endpoint.
  * 错误一律抛出 OutlookError（带 MS 返回的 error / error_description），不做兜底。
  */
 
 const TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const API_BASE = "https://graph.microsoft.com/v1.0";
+
+export type MailApiType = "graph" | "outlook_v2";
+
+const API_BASES: Record<MailApiType, string> = {
+  graph: "https://graph.microsoft.com/v1.0",
+  outlook_v2: "https://outlook.office.com/api/v2.0",
+};
+
+const API_LABELS: Record<MailApiType, string> = {
+  graph: "Microsoft Graph",
+  outlook_v2: "Outlook REST v2.0",
+};
+
+const OIDC_SCOPES = new Set(["openid", "profile", "email", "offline_access"]);
 
 export const DEFAULT_REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/token";
 
@@ -35,8 +48,45 @@ export type TokenSet = {
   /** MS 会轮换 refresh token，必须回写 */
   refreshToken: string;
   scope: string;
+  apiType: MailApiType;
   expiresIn: number;
 };
+
+/**
+ * 根据微软 /token 响应中的 scope 确定性识别令牌归属的邮件 API 版本，不做猜想或兜底。
+ * - https://outlook.office.com/... 或 https://outlook.office365.com/... -> outlook_v2
+ * - https://graph.microsoft.com/... 或无 URI 前缀短名（Microsoft identity v2.0 规范固定指 Graph）-> graph
+ */
+export function resolveMailApiType(scope: string): MailApiType {
+  const scopes = scope
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !OIDC_SCOPES.has(s.toLowerCase()));
+
+  let hasGraph = false;
+  let hasOutlook = false;
+  const unknown: string[] = [];
+
+  for (const s of scopes) {
+    const lower = s.toLowerCase();
+    if (lower.startsWith("https://outlook.office.com/") || lower.startsWith("https://outlook.office365.com/")) {
+      hasOutlook = true;
+    } else if (lower.startsWith("https://graph.microsoft.com/") || !lower.includes("://")) {
+      hasGraph = true;
+    } else {
+      unknown.push(s);
+    }
+  }
+
+  if (hasGraph && hasOutlook) {
+    throw new OutlookError(`token scope 同时包含 Graph 与 Outlook 资源，无法确定接口类型：${scope}`);
+  }
+  if (hasOutlook) return "outlook_v2";
+  if (hasGraph) return "graph";
+
+  const detail = unknown.length ? `未支持的资源 scope：${unknown.join(" ")}` : `scope 为空或仅包含基础 OIDC scope：${scope || "(空)"}`;
+  throw new OutlookError(`无法根据 token scope 识别邮件接口类型（${detail}）`);
+}
 
 /**
  * 常见 AADSTS 错误的可操作提示。原始 error_description 始绫完整保留，
@@ -66,15 +116,19 @@ export function hintFor(detail: string | undefined): string | undefined {
 function describeMsError(status: number, body: unknown): OutlookError {
   const b = (body ?? {}) as {
     error?: string | { code?: string; message?: string };
+    "odata.error"?: { code?: string; message?: { value?: string } | string };
     error_description?: string;
     error_codes?: number[];
     timestamp?: string;
     message?: string;
   };
   const graphError = typeof b.error === "object" ? b.error : undefined;
+  const odataError = b["odata.error"];
+  const odataMsg = typeof odataError?.message === "string" ? odataError.message : odataError?.message?.value;
   const code = (typeof b.error === "string" ? b.error : graphError?.code)
+    ?? odataError?.code
     ?? (b.error_codes?.length ? String(b.error_codes[0]) : undefined);
-  const detail = b.error_description ?? graphError?.message ?? b.message;
+  const detail = b.error_description ?? graphError?.message ?? odataMsg ?? b.message;
   const msg = detail ?? `HTTP ${status}`;
   const hint = hintFor(detail);
   return new OutlookError(
@@ -139,24 +193,28 @@ export async function refreshAccessToken(input: {
     });
   }
 
+  const scope = data.scope ?? "";
+  const apiType = resolveMailApiType(scope);
   const expiresIn = Number(data.expires_in ?? 3599);
   return {
     accessToken: data.access_token,
     expiresAt: Date.now() + expiresIn * 1000,
     refreshToken: data.refresh_token,
-    scope: data.scope ?? "",
+    scope,
+    apiType,
     expiresIn,
   };
 }
 
-async function apiGet<T>(accessToken: string, url: string): Promise<T> {
+async function apiGet<T>(accessToken: string, apiType: MailApiType, url: string): Promise<T> {
+  const label = API_LABELS[apiType];
   let res: Response;
   try {
     res = await fetch(url, {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
     });
   } catch (e) {
-    throw new OutlookError(`无法连接 Microsoft Graph：${(e as Error).message}`);
+    throw new OutlookError(`无法连接 ${label}：${(e as Error).message}`);
   }
 
   const text = await res.text();
@@ -171,21 +229,32 @@ async function apiGet<T>(accessToken: string, url: string): Promise<T> {
     if (body) throw describeMsError(res.status, body);
     throw new OutlookError(`HTTP ${res.status}: ${text.slice(0, 300)}`, { status: res.status });
   }
-  if (!body) throw new OutlookError(`Microsoft Graph 返回空响应（HTTP ${res.status}）`, { status: res.status });
+  if (!body) throw new OutlookError(`${label} 返回空响应（HTTP ${res.status}）`, { status: res.status });
   return body as T;
 }
 
 /* ---------- 响应归一化 ---------- */
 
-type RawFrom = { emailAddress?: { name?: string; address?: string } };
-type RawMessage = {
+type RawGraphFrom = { emailAddress?: { name?: string; address?: string } };
+type RawGraphMessage = {
   id?: string;
   receivedDateTime?: string;
   subject?: string;
   bodyPreview?: string;
   isRead?: boolean;
-  from?: RawFrom;
+  from?: RawGraphFrom;
   body?: { contentType?: string; content?: string };
+};
+
+type RawOutlookFrom = { EmailAddress?: { Name?: string; Address?: string } };
+type RawOutlookMessage = {
+  Id?: string;
+  ReceivedDateTime?: string;
+  Subject?: string;
+  BodyPreview?: string;
+  IsRead?: boolean;
+  From?: RawOutlookFrom;
+  Body?: { ContentType?: string; Content?: string };
 };
 
 export type MailAddress = { name: string; address: string };
@@ -202,57 +271,89 @@ export type MailDetail = MailSummary & {
   bodyContent: string;
 };
 
-function addr(raw: RawFrom | undefined): MailAddress {
-  const a = raw?.emailAddress;
-  return { name: a?.name ?? "", address: a?.address ?? "" };
-}
-
-function summary(raw: RawMessage): MailSummary {
+function summaryGraph(raw: RawGraphMessage): MailSummary {
   if (!raw.id) throw new OutlookError("邮件响应缺少 id");
+  const a = raw.from?.emailAddress;
   return {
     id: raw.id,
     subject: raw.subject ?? "(无主题)",
-    from: addr(raw.from),
+    from: { name: a?.name ?? "", address: a?.address ?? "" },
     receivedAt: raw.receivedDateTime ?? "",
     bodyPreview: raw.bodyPreview ?? "",
     isRead: raw.isRead ?? false,
   };
 }
 
+function summaryOutlook(raw: RawOutlookMessage): MailSummary {
+  if (!raw.Id) throw new OutlookError("邮件响应缺少 Id");
+  const a = raw.From?.EmailAddress;
+  return {
+    id: raw.Id,
+    subject: raw.Subject ?? "(无主题)",
+    from: { name: a?.Name ?? "", address: a?.Address ?? "" },
+    receivedAt: raw.ReceivedDateTime ?? "",
+    bodyPreview: raw.BodyPreview ?? "",
+    isRead: raw.IsRead ?? false,
+  };
+}
+
 export async function listMessages(
   accessToken: string,
+  apiType: MailApiType,
   opts: { folder?: string; top?: number; skip?: number } = {},
 ): Promise<{ messages: MailSummary[]; nextLink: string | null; total: number | null }> {
+  const base = API_BASES[apiType];
   const name = opts.folder ?? "Inbox";
-  const folder = encodeURIComponent(name.toLowerCase() === "junk" ? "junkemail" : name);
+  const folder = encodeURIComponent(apiType === "graph" && name.toLowerCase() === "junk" ? "junkemail" : name);
   const params = new URLSearchParams({
-    $select: "id,subject,from,receivedDateTime,bodyPreview,isRead",
+    $select:
+      apiType === "graph"
+        ? "id,subject,from,receivedDateTime,bodyPreview,isRead"
+        : "Id,Subject,From,ReceivedDateTime,BodyPreview,IsRead",
     $top: String(Math.min(Math.max(opts.top ?? 20, 1), 100)),
-    $orderby: "receivedDateTime desc",
+    $orderby: apiType === "graph" ? "receivedDateTime desc" : "ReceivedDateTime desc",
   });
   if (opts.skip && opts.skip > 0) params.set("$skip", String(opts.skip));
 
-  const url = `${API_BASE}/me/mailFolders/${folder}/messages?${params.toString()}`;
-  const body = await apiGet<{ value?: RawMessage[]; "@odata.nextLink"?: string; "@odata.count"?: number }>(
+  const url = `${base}/me/mailFolders/${folder}/messages?${params.toString()}`;
+  const body = await apiGet<{ value?: unknown[]; "@odata.nextLink"?: string; "@odata.count"?: number }>(
     accessToken,
+    apiType,
     url,
   );
   const value = body.value;
   if (!Array.isArray(value)) throw new OutlookError("邮件列表响应缺少 value 数组");
   return {
-    messages: value.map(summary),
+    messages:
+      apiType === "graph"
+        ? (value as RawGraphMessage[]).map(summaryGraph)
+        : (value as RawOutlookMessage[]).map(summaryOutlook),
     nextLink: body["@odata.nextLink"] ?? null,
     total: body["@odata.count"] ?? null,
   };
 }
 
-export async function getMessage(accessToken: string, id: string): Promise<MailDetail> {
-  const params = new URLSearchParams({ $select: "id,subject,from,receivedDateTime,bodyPreview,isRead,body" });
-  const url = `${API_BASE}/me/messages/${encodeURIComponent(id)}?${params.toString()}`;
-  const raw = await apiGet<RawMessage>(accessToken, url);
+export async function getMessage(accessToken: string, apiType: MailApiType, id: string): Promise<MailDetail> {
+  const base = API_BASES[apiType];
+  const params = new URLSearchParams({
+    $select:
+      apiType === "graph"
+        ? "id,subject,from,receivedDateTime,bodyPreview,isRead,body"
+        : "Id,Subject,From,ReceivedDateTime,BodyPreview,IsRead,Body",
+  });
+  const url = `${base}/me/messages/${encodeURIComponent(id)}?${params.toString()}`;
+  if (apiType === "graph") {
+    const raw = await apiGet<RawGraphMessage>(accessToken, apiType, url);
+    return {
+      ...summaryGraph(raw),
+      bodyContentType: raw.body?.contentType ?? "text",
+      bodyContent: raw.body?.content ?? "",
+    };
+  }
+  const raw = await apiGet<RawOutlookMessage>(accessToken, apiType, url);
   return {
-    ...summary(raw),
-    bodyContentType: raw.body?.contentType ?? "text",
-    bodyContent: raw.body?.content ?? "",
+    ...summaryOutlook(raw),
+    bodyContentType: raw.Body?.ContentType ?? "text",
+    bodyContent: raw.Body?.Content ?? "",
   };
 }

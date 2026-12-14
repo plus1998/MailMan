@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { MailApiType } from "./outlook";
 
 export type Provider = "outlook";
 export type MailboxStatus = "active" | "error";
@@ -9,6 +10,7 @@ export type MailboxRow = {
   id: number;
   email: string;
   provider: Provider;
+  api_type: MailApiType | null;
   password: string | null;
   client_id: string;
   refresh_token: string;
@@ -24,6 +26,7 @@ export type MailboxRow = {
 export type PublicMailbox = {
   email: string;
   provider: Provider;
+  apiType: MailApiType | null;
   clientId: string;
   hasPassword: boolean;
   hasRefreshToken: boolean;
@@ -46,6 +49,7 @@ db.exec(`
     id                     INTEGER PRIMARY KEY AUTOINCREMENT,
     email                  TEXT    NOT NULL UNIQUE,
     provider               TEXT    NOT NULL DEFAULT 'outlook',
+    api_type               TEXT,
     password               TEXT,
     client_id              TEXT    NOT NULL,
     refresh_token          TEXT    NOT NULL,
@@ -73,6 +77,15 @@ db.transaction(() => {
     }
     db.exec("PRAGMA user_version = 2");
   }
+  if (user_version < 4) {
+    const cols = db.query<{ name: string }, []>("PRAGMA table_info(mailboxes)").all().map((c) => c.name);
+    if (!cols.includes("api_type")) {
+      db.exec("ALTER TABLE mailboxes ADD COLUMN api_type TEXT");
+    }
+    // 清除尚未标记 api_type 的旧缓存，下次读信时重新刷新并由微软返回的 scope 确定性识别接口版本。
+    db.exec("UPDATE mailboxes SET access_token = NULL, access_token_expires_at = NULL WHERE api_type IS NULL");
+    db.exec("PRAGMA user_version = 4");
+  }
 }).immediate();
 
 const now = () => Date.now();
@@ -84,6 +97,7 @@ const qInsert = db.query<unknown, [Named]>(
    VALUES ($email, $provider, $password, $client_id, $refresh_token, 'active', NULL, $now, $now)
    ON CONFLICT(email) DO UPDATE SET
      provider     = excluded.provider,
+     api_type     = NULL,
      password     = excluded.password,
      client_id    = excluded.client_id,
      refresh_token = excluded.refresh_token,
@@ -105,7 +119,8 @@ const qDeleteByEmail = db.query<unknown, [string]>(
 );
 const qSaveTokens = db.query<unknown, [Named]>(
   `UPDATE mailboxes
-     SET access_token = $access_token,
+     SET api_type = $api_type,
+         access_token = $access_token,
          access_token_expires_at = $expires_at,
          refresh_token = $refresh_token,
          status = 'active',
@@ -159,10 +174,11 @@ export function upsertMailbox(input: {
 
 export function saveTokens(
   email: string,
-  tokens: { accessToken: string; expiresAt: number; refreshToken: string },
+  tokens: { accessToken: string; expiresAt: number; refreshToken: string; apiType: MailApiType },
 ): void {
   qSaveTokens.run({
     $email: email.toLowerCase(),
+    $api_type: tokens.apiType,
     $access_token: tokens.accessToken,
     $expires_at: tokens.expiresAt,
     $refresh_token: tokens.refreshToken,
@@ -194,6 +210,7 @@ export function toPublicMailbox(row: MailboxRow): PublicMailbox {
   return {
     email: row.email,
     provider: row.provider,
+    apiType: row.api_type,
     clientId: row.client_id,
     hasPassword: !!row.password,
     hasRefreshToken: !!row.refresh_token,

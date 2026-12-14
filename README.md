@@ -67,9 +67,9 @@ email----password----clientid----refreshtoken
 导入流程（`POST /api/mailboxes/import`，默认并发 4）：
 
 1. 解析并校验字段（email 格式、clientid / refreshtoken 非空），字段不足直接报错；
-2. 用 `refresh_token` 调 `https://login.microsoftonline.com/common/oauth2/v2.0/token`，默认不传 `scope`，让微软沿用该 refresh token 已获授的权限；
+2. 用 `refresh_token` 调 `https://login.microsoftonline.com/common/oauth2/v2.0/token`，默认不传 `scope`，让微软沿用该 refresh token 已获授的权限，并根据微软返回的 `scope` 确定性识别接口类型 `api_type`（`graph`：Microsoft Graph v1.0 / `outlook_v2`：Outlook REST v2.0；无法识别时直接报错，不兜底）；
 3. **换取失败 → 该行报错并跳过，不入库**（已存在的邮箱会被标记为异常并记录错误原因）；
-4. **换取成功 → 保存 access token（含过期时间）+ 微软轮换后的新 refresh token**；
+4. **换取成功 → 保存 `api_type`、access token（含过期时间）+ 微软轮换后的新 refresh token**；
 5. 结果逐行返回：`created` / `updated` / `error`（带微软 `error` 码与 `error_description`）。
 
 > 注意：微软会轮换 refresh token，导入后数据库里的 refresh token 已是新值，原始那份可能失效。
@@ -146,7 +146,7 @@ server.ts                 Bun.serve：路由 + 前端内存构建（源码 mtime
 src/db.ts                 bun:sqlite（data/mailman.sqlite）邮箱与 token 存取
 src/parse.ts              导入文本解析（纯函数，可单测）
 src/import.ts             批量导入：并发刷新 token + 逐行结果
-src/outlook.ts            token 端点 + Microsoft Graph Mail API，响应归一化
+src/outlook.ts            token 端点 + 按 api_type 路由 Microsoft Graph v1.0 / Outlook REST v2.0，响应归一化
 src/mail-service.ts       access token 缓存/自动刷新/并发去重
 src/api.ts                HTTP 接口层
 src/client/               React 前端（App / Admin / Inbox / api / css）

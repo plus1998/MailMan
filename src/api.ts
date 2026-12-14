@@ -71,8 +71,8 @@ export async function handleApi(req: Request, url: URL): Promise<Response> {
     if (route === "POST /api/mailboxes/refresh") {
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const email = requireEmail(url, body);
-      const { expiresAt } = await forceRefresh(email);
-      return json({ ok: true, email, expiresAt });
+      const { expiresAt, apiType } = await forceRefresh(email);
+      return json({ ok: true, email, expiresAt, apiType });
     }
 
     if (route === "DELETE /api/mailboxes") {

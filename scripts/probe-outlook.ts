@@ -13,17 +13,18 @@ if (!clientId || !refreshToken) {
 const tokens = await refreshAccessToken({ clientId, refreshToken });
 console.log("access_token:", tokens.accessToken.slice(0, 40) + "…");
 console.log("scope:", tokens.scope);
+console.log("apiType:", tokens.apiType);
 console.log("expires_in:", tokens.expiresIn);
 console.log("新 refresh_token（已轮换）:", tokens.refreshToken.slice(0, 40) + "…");
 
-const list = await listMessages(tokens.accessToken, { top: 5 });
+const list = await listMessages(tokens.accessToken, tokens.apiType, { top: 5 });
 console.log(`\nInbox 前 ${list.messages.length} 封:`);
 for (const m of list.messages) {
   console.log(`- [${m.receivedAt}] ${m.subject} <${m.from.address}>`);
 }
 
 if (messageId) {
-  const detail = await getMessage(tokens.accessToken, messageId);
+  const detail = await getMessage(tokens.accessToken, tokens.apiType, messageId);
   console.log(`\n邮件 ${messageId}`);
   console.log("subject:", detail.subject);
   console.log("body:", detail.bodyContentType, `${detail.bodyContent.length} chars`);

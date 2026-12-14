@@ -1,5 +1,5 @@
 import { saveTokens, setMailboxError, upsertMailbox } from "./db";
-import { OutlookError, refreshAccessToken } from "./outlook";
+import { OutlookError, refreshAccessToken, type MailApiType } from "./outlook";
 import { parseImportInput, type ImportFormat, type ParsedLineOk } from "./parse";
 
 export { DELIMITER, detectFormat, parseImportInput, parseImportText, parseJsonText, parseLine } from "./parse";
@@ -10,6 +10,7 @@ export type ImportItemResult = {
   email: string | null;
   status: "ok" | "error";
   action?: "created" | "updated";
+  apiType?: MailApiType;
   ignoredParams?: number;
   error?: string;
   errorCode?: string;
@@ -79,9 +80,11 @@ export async function importMailboxes(text: string, concurrency = DEFAULT_CONCUR
           accessToken: tokens.accessToken,
           expiresAt: tokens.expiresAt,
           refreshToken: tokens.refreshToken,
+          apiType: tokens.apiType,
         });
         out.status = "ok";
         out.action = action;
+        out.apiType = tokens.apiType;
         out.ignoredParams = t.ignored.length;
         delete out.error;
       } catch (e) {
